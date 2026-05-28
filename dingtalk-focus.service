@@ -1,0 +1,13 @@
+[Unit]
+Description=DingTalk notification enhancer
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment="PATH=/usr/bin:/usr/local/bin:/home/px/bin:/home/px/miniconda3/bin"
+ExecStart=/usr/bin/python3 /home/px/bin/dingtalk-focus
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

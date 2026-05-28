@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+"""Show a clickable notification that opens DingTalk when clicked."""
+import subprocess, sys, os, fcntl
+
+def activate():
+    subprocess.Popen([os.path.expanduser("~/bin/dingtalk-open")])
+
+try:
+    import gi
+    gi.require_version('Notify', '0.7')
+    from gi.repository import Notify, GLib
+
+    Notify.init("dingtalk-focus")
+
+    n = Notify.Notification.new("钉钉消息", "收到新消息！点击打开", "dialog-information")
+    n.set_urgency(Notify.Urgency.CRITICAL)
+    n.set_timeout(10000)
+    n.add_action("open", "打开钉钉", lambda n, action: activate())
+    n.connect("closed", lambda n: GLib.MainLoop().quit())
+    n.show()
+
+    loop = GLib.MainLoop()
+    # Auto-quit after 12 seconds if not clicked
+    GLib.timeout_add_seconds(12, loop.quit)
+    loop.run()
+except ImportError:
+    # Fallback: just use notify-send (no click support)
+    subprocess.Popen(["notify-send", "-u", "critical", "-t", "10000", "钉钉消息", "收到新消息！"])

@@ -1,0 +1,15 @@
+#!/usr/bin/python3
+"""Activate DingTalk main window."""
+import subprocess, sys
+
+# Method 1: wmctrl (works well on XWayland windows)
+r = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True)
+for line in r.stdout.split("\n"):
+    if "钉钉" in line:
+        wid = line.split()[0]
+        subprocess.run(["wmctrl", "-i", "-a", wid])
+        sys.exit(0)
+
+# Method 2: gtk-launch (focuses existing instance)
+subprocess.Popen(["gtk-launch", "com.alibabainc.dingtalk"],
+                 stderr=subprocess.DEVNULL)
