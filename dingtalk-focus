@@ -1,99 +1,126 @@
 #!/usr/bin/python3
 """
-Monitor DingTalk tray icon for NewIcon D-Bus signal AND log for @mention events.
-Detects icon flashing (rapid NewIcon signals) and @mentions, alerts once per session.
-When flashing stops, resets so next flash triggers a new alert.
+Monitor DingTalk log for unread count changes.
+Alerts on new messages with type info.
 """
-import subprocess, time, os, sys, threading, glob
+import subprocess, time, os, sys, threading, re
 
 SOUND = "/usr/share/sounds/freedesktop/stereo/complete.oga"
 DINGTALK_LOG_DIR = os.path.expanduser("~/.config/DingTalk/log")
+
+UNREAD_TYPES = {
+    "at_me_unread_count":              "@我的",
+    "focus_unread_count":              "关注",
+    "later_process_unread_count":      "待办",
+    "clear_later_process_unread_count": "已清理待办",
+    "red_packet_unread_count":         "红包",
+}
+
+# 新消息到达：OnUnreadCountChange 中 unread_count>0 且 notification=0（非屏蔽群）
+UNREAD_CHANGE_PATTERN = re.compile(
+    r"OnUnreadCountChange\.\s+conv=[\d:]+\s+unread_count=(\d+).*notification=0"
+)
+
+ALERT_COOLDOWN = 10
+alert_lock = threading.Lock()
+last_alert = 0
 
 def play_sound():
     if os.path.exists(SOUND):
         subprocess.Popen(["paplay", "--volume=65536", SOUND], stderr=subprocess.DEVNULL)
 
-def popup():
-    subprocess.Popen([os.path.expanduser("~/bin/dingtalk-notify")])
+def popup(msg_type):
+    try:
+        import gi
+        gi.require_version('Notify', '0.7')
+        from gi.repository import Notify, GLib
+
+        Notify.init("dingtalk-focus")
+        n = Notify.Notification.new("钉钉消息", f"收到{msg_type}消息！点击打开", "dialog-information")
+        n.set_urgency(Notify.Urgency.CRITICAL)
+        n.set_timeout(10000)
+        n.add_action("open", "打开钉钉", lambda n, action: activate_dingtalk())
+        n.connect("closed", lambda n: GLib.MainLoop().quit())
+        n.show()
+        loop = GLib.MainLoop()
+        GLib.timeout_add_seconds(12, loop.quit)
+        loop.run()
+    except ImportError:
+        subprocess.Popen(["notify-send", "-u", "critical", "-t", "10000", "钉钉消息", f"收到{msg_type}消息！"])
 
 def activate_dingtalk():
-    r = subprocess.run(
-        ["dbus-send", "--session", "--print-reply",
-         "--dest=org.freedesktop.DBus",
-         "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames"],
-        capture_output=True, text=True, timeout=5
-    )
-    for line in r.stdout.split("\n"):
-        if "StatusNotifierItem" in line:
-            name = line.strip().replace('string "', "").replace('"', "")
-            try:
-                r2 = subprocess.run(
-                    ["dbus-send", "--session", "--print-reply", f"--dest={name}",
-                     "/StatusNotifierItem",
-                     "org.freedesktop.DBus.Properties.Get",
-                     "string:org.kde.StatusNotifierItem", "string:Id"],
-                    capture_output=True, text=True, timeout=3
-                )
-                if "dingtalk" in r2.stdout.lower():
-                    subprocess.run(
-                        ["dbus-send", "--session", f"--dest={name}",
-                         "/StatusNotifierItem",
-                         "org.kde.StatusNotifierItem.Activate",
-                         "int32:0", "int32:0"],
-                        timeout=3
-                    )
-                    return
-            except:
-                pass
-    r = subprocess.run(["xdotool", "search", "--class", "dingtalk"],
-                       capture_output=True, text=True)
-    for wid in r.stdout.strip().split("\n"):
-        wid = wid.strip()
-        if wid:
-            subprocess.run(["xdotool", "windowactivate", "--sync", wid],
-                           stderr=subprocess.DEVNULL)
-            return
+    subprocess.Popen([os.path.expanduser("~/bin/dingtalk-open")])
 
-def alert(source):
-    print(f"[{time.strftime('%H:%M:%S')}] 钉钉新消息！({source})", file=sys.stderr)
+def alert(msg_type):
+    print(f"[{time.strftime('%H:%M:%S')}] 钉钉新消息！({msg_type})", file=sys.stderr)
     play_sound()
-    popup()
+    popup(msg_type)
     activate_dingtalk()
 
-# --- D-Bus tray icon monitor (existing logic) ---
-FLASH_INTERVAL = 2.0
-last_icon_time = 0
-icon_alerted = False
-alert_lock = threading.Lock()
+# --- D-Bus tray icon monitor (disabled) ---
+# FLASH_INTERVAL = 2.0
+# WARMUP_SECONDS = 30
+# start_time = time.time()
+# last_icon_time = 0
+# icon_alerted = False
+#
+# def is_dingtalk_sender(block):
+#     for field_line in block:
+#         if "sender=" in field_line:
+#             sender = field_line.split("sender=")[1].split(",")[0].strip()
+#             try:
+#                 r = subprocess.run(
+#                     ["dbus-send", "--session", "--print-reply",
+#                      f"--dest={sender}",
+#                      "/StatusNotifierItem",
+#                      "org.freedesktop.DBus.Properties.Get",
+#                      "string:org.kde.StatusNotifierItem", "string:Id"],
+#                     capture_output=True, text=True, timeout=3
+#                 )
+#                 if "dingtalk" in r.stdout.lower():
+#                     return True
+#                 return False
+#             except:
+#                 return False
+#     return False
+#
+# def monitor_tray_icon():
+#     global last_icon_time, icon_alerted
+#     proc = subprocess.Popen(
+#         ["dbus-monitor", "--session",
+#          "interface='org.kde.StatusNotifierItem',member='NewIcon'"],
+#         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1
+#     )
+#     block = []
+#     for line in proc.stdout:
+#         if "signal" in line and "NewIcon" in line:
+#             block = [line]
+#         elif block:
+#             block.append(line)
+#             if line.strip() == "" or "string" in line or "variant" in line:
+#                 now = time.time()
+#                 if now - start_time < WARMUP_SECONDS:
+#                     block = []
+#                     continue
+#                 if not is_dingtalk_sender(block):
+#                     block = []
+#                     continue
+#                 gap = now - last_icon_time
+#                 last_icon_time = now
+#                 if gap < FLASH_INTERVAL:
+#                     if not icon_alerted:
+#                         icon_alerted = True
+#                         with alert_lock:
+#                             alert("托盘闪烁")
+#                 else:
+#                     icon_alerted = False
+#                 block = []
 
-def monitor_tray_icon():
-    global last_icon_time, icon_alerted
-    proc = subprocess.Popen(
-        ["dbus-monitor", "--session",
-         "interface='org.kde.StatusNotifierItem',member='NewIcon'"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1
-    )
-    for line in proc.stdout:
-        if "NewIcon" not in line:
-            continue
-        now = time.time()
-        gap = now - last_icon_time
-        last_icon_time = now
-        if gap < FLASH_INTERVAL:
-            if not icon_alerted:
-                icon_alerted = True
-                with alert_lock:
-                    alert("托盘闪烁")
-        else:
-            icon_alerted = False
-
-# --- Log @mention monitor ---
+# --- Log monitor ---
 def get_today_log():
     return os.path.join(DINGTALK_LOG_DIR, f"dingtalk_{time.strftime('%Y_%m_%d')}.log")
 
-def monitor_log_atmention():
-    import re
-    # Tail today's log file, watch for "at_me_unread_count=N" (N>0)
+def monitor_log():
     log_path = get_today_log()
     while not os.path.exists(log_path):
         time.sleep(5)
@@ -103,25 +130,33 @@ def monitor_log_atmention():
         ["tail", "-F", "-n", "0", log_path],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1
     )
-    last_at_alert = 0
-    AT_ALERT_COOLDOWN = 10
+    global last_alert
     for line in proc.stdout:
-        if "at_me_unread_count=" not in line:
+        now = time.time()
+        if now - last_alert <= ALERT_COOLDOWN:
             continue
-        m = re.search(r"at_me_unread_count=(\d+)", line)
-        if m and int(m.group(1)) > 0:
-            now = time.time()
-            if now - last_at_alert > AT_ALERT_COOLDOWN:
-                last_at_alert = now
+        # 检查特殊类型（@我的、关注、待办等）
+        for field, label in UNREAD_TYPES.items():
+            if field not in line:
+                continue
+            m = re.search(rf"{field}=(\d+)", line)
+            if m and int(m.group(1)) > 0:
+                last_alert = now
                 with alert_lock:
-                    alert("@提及")
+                    alert(label)
+                break
+        else:
+            # 检查新消息到达（OnUnreadCountChange 且未读数>0 且 notification=0）
+            m = UNREAD_CHANGE_PATTERN.search(line)
+            if m and int(m.group(1)) > 0:
+                last_alert = now
+                with alert_lock:
+                    alert("新消息")
 
 print("钉钉提醒增强已启动", file=sys.stderr)
 
-t1 = threading.Thread(target=monitor_tray_icon, daemon=True)
-t2 = threading.Thread(target=monitor_log_atmention, daemon=True)
-t1.start()
-t2.start()
+t = threading.Thread(target=monitor_log, daemon=True)
+t.start()
 
 # Keep main thread alive
 try:
